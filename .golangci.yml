@@ -1,0 +1,82 @@
+version: "2"
+
+linters:
+  default: all
+  disable:
+    # Formatting and naming style that gofmt and the code's idiom already
+    # settle: blank-line placement, short names in short scopes, the
+    # if err := f(); err != nil form, embedded-field spacing, line length.
+    - wsl
+    - wsl_v5
+    - nlreturn
+    - varnamelen
+    - noinlineerr
+    - embeddedstructfieldcheck
+    - lll
+    # Zero values are ready to use; literals name only the fields they set.
+    - exhaustruct
+    - exhaustruct_v5
+    # Functions are ordered by topic, next to the code they serve.
+    - funcorder
+    # Deprecated, replaced by gomodguard_v2.
+    - gomodguard
+    # Import rules belong to each module's go.mod, not to a lint allowlist.
+    - depguard
+    # An API is written down in one function per call and the tests of a
+    # provider's rules in one table; size metrics flag exactly those.
+    - cyclop
+    - funlen
+    - gocognit
+    # A provider is one file that registers itself when the program starts;
+    # parameters that several have are shared.
+    - gochecknoinits
+    - gochecknoglobals
+    # Limits, sizes and field counts of an API stand where they are used.
+    - mnd
+    # Record types, actions and keys of an API are read best in place.
+    - goconst
+    # JSON keys are the providers' own, in every style; those of the
+    # library are snake_case.
+    - tagliatelle
+    # Descriptions have Chinese texts, and one API wants a Chinese word.
+    - gosmopolitan
+    # Tests run in parallel where that saves time; the providers of one test
+    # share its table and are quick.
+    - paralleltest
+    - tparallel
+    # Named results document what a function returns.
+    - nonamedreturns
+    # The tests need the package's unexported state: fakes of the providers
+    # stand behind the internal executor.
+    - testpackage
+  settings:
+    ireturn:
+      allow:
+        - anon
+        - error
+        - empty
+        - stdlib
+        # What Method.Open is for.
+        - dnsprov\.Executor$
+    thelper:
+      test:
+        # A function given to forEach is the test itself, not a helper.
+        begin: false
+    govet:
+      enable-all: true
+    exhaustive:
+      default-signifies-exhaustive: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    rules:
+      # Fields are in the order of their meaning where another one only
+      # saves pointer bytes; wasted bytes still get reported.
+      - linters:
+          - govet
+        text: "^fieldalignment: .* leading bytes of pointer data but optimal value is [0-9]+$"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
