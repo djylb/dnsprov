@@ -38,8 +38,8 @@ type client struct {
 	method string
 	way    string
 	agent  string
-	// rest is when the provider takes requests again, in Unix nanoseconds.
-	rest atomic.Int64
+	// rest is the latest retry deadline across concurrent calls.
+	rest atomic.Pointer[time.Time]
 	// token is the access token that was got last.
 	token atomic.Pointer[bearer]
 	// hide replaces secrets and tokens.
@@ -132,10 +132,23 @@ func (c *client) pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// rested is an error while the provider has asked to wait: requests in this
-// time would only prolong it.
+// delay keeps a late rate-limit response from shortening an existing wait.
+func (c *client) delay(d time.Duration) {
+	until := c.now().Add(d)
+	for old := c.rest.Load(); old == nil || old.Before(until); old = c.rest.Load() {
+		if c.rest.CompareAndSwap(old, &until) {
+			return
+		}
+	}
+}
+
+// rested reports the time remaining before the next request.
 func (c *client) rested() error {
-	if wait := time.Unix(0, c.rest.Load()).Sub(c.now()); wait > 0 {
+	until := c.rest.Load()
+	if until == nil {
+		return nil
+	}
+	if wait := until.Sub(c.now()); wait > 0 {
 		return c.fail(&Error{Kind: KindRate, RetryAfter: wait, Message: "the provider has asked to wait"})
 	}
 	return nil

@@ -156,3 +156,17 @@ func TestCheck(t *testing.T) {
 		t.Error("opened without its parameters")
 	}
 }
+
+func TestIndependentDescriptions(t *testing.T) {
+	m := Methods()[0]
+	other, ok := Find(m.Name)
+	if !ok {
+		t.Fatal("method missing")
+	}
+	m.Title["en"] = ""
+	m.Ways[0].Params[0].Label["en"] = ""
+	m.Can.Types[0] = ""
+	if other.Title["en"] == "" || other.Ways[0].Params[0].Label["en"] == "" || other.Can.Types[0] == "" {
+		t.Fatal("editing a description changed a separate lookup")
+	}
+}

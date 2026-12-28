@@ -134,8 +134,8 @@ func (w *zoneWriter) GetRecords(ctx context.Context, zone string) ([]Record, err
 }
 
 func (w *zoneWriter) GetName(ctx context.Context, zone, name string) ([]Record, error) {
-	if !isASCII(name) {
-		return nil, w.client.notASCII(name)
+	if err := w.checkName(zone, name); err != nil {
+		return nil, err
 	}
 	return w.read(ctx, zone, canonName(name, canonZone(zone)))
 }
@@ -186,7 +186,7 @@ func (w *zoneWriter) failed(err error, a act) error {
 		if e.RetryAfter <= 0 {
 			e.RetryAfter = time.Minute // what the limits that are published count in
 		}
-		w.client.rest.Store(w.client.now().Add(e.RetryAfter).UnixNano())
+		w.client.delay(e.RetryAfter)
 	}
 	return e
 }
@@ -513,15 +513,28 @@ func (w *zoneWriter) DeleteRecords(ctx context.Context, zone string, recs []Reco
 	return w.commit(ctx, zone, changes, out)
 }
 
-// plain refuses what a program has to convert first. A text may be in any
-// script.
+// A full name outside the zone must never become a relative name in it.
+func (w *zoneWriter) checkName(zone, name string) error {
+	if !isASCII(name) {
+		return w.client.notASCII(name)
+	}
+	if full, absolute := strings.CutSuffix(name, "."); absolute {
+		full, zone = strings.ToLower(full), canonZone(zone)
+		if zone != "" && full != zone && !strings.HasSuffix(full, "."+zone) {
+			return w.client.refuse("%q is outside zone %q", name, zone)
+		}
+	}
+	return nil
+}
+
+// plain checks names and non-text data before any provider calls.
 func (w *zoneWriter) plain(zone string, recs []Record) error {
 	if !isASCII(zone) {
 		return w.client.notASCII(zone)
 	}
 	for _, r := range recs {
-		if !isASCII(r.Name) {
-			return w.client.notASCII(r.Name)
+		if err := w.checkName(zone, r.Name); err != nil {
+			return err
 		}
 		if !strings.EqualFold(r.Type, "TXT") && !isASCII(r.Data) {
 			return w.client.notASCII(r.Data)

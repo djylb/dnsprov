@@ -448,3 +448,49 @@ func TestFlattenRefused(t *testing.T) {
 		}
 	})
 }
+
+func TestOverlappingRateLimits(t *testing.T) {
+	t.Parallel()
+	now := time.Time{}
+	c := newClient("", &Way{}, &Config{Now: func() time.Time { return now }})
+	w := zoneWriter{client: c}
+	if err := c.rested(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.failed(&Error{Kind: KindRate, RetryAfter: time.Minute}, actRead); kindOf(err) != KindRate {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if err := w.failed(&Error{Kind: KindRate, RetryAfter: time.Second}, actRead); kindOf(err) != KindRate {
+		t.Fatal(err)
+	}
+	e, ok := errors.AsType[*Error](c.rested())
+	if !ok || e.RetryAfter != time.Minute-time.Second {
+		t.Fatalf("remaining wait: %v", e)
+	}
+	now = now.Add(time.Minute - time.Second)
+	if err := c.rested(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAbsoluteNameOutsideZone(t *testing.T) {
+	t.Parallel()
+	e, z := fakes[0].zone(t)
+	// The suffix matches the zone text, but has no label boundary.
+	relative := "other" + testZone
+	z.add(row{name: relative, typ: "TXT", value: "keep", ttl: 600})
+	rec := []Record{rr(relative+".", "TXT", "keep", 600)}
+	_, read := e.GetName(t.Context(), testZone, rec[0].Name)
+	_, write := e.SetRecords(t.Context(), testZone, rec)
+	_, remove := e.DeleteRecords(t.Context(), testZone, rec)
+	for _, err := range []error{read, write, remove} {
+		if kindOf(err) != KindRefused {
+			t.Errorf("outside zone: %v", err)
+		}
+	}
+	if len(z.calls) != 0 {
+		t.Error("provider contacted for an unrelated name")
+	}
+	want(t, z, relative+" TXT keep 600")
+}

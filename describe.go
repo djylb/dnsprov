@@ -39,6 +39,27 @@ type Method struct {
 	open  func(*client) api
 }
 
+// cloneMethod separates the editable description from the registry.
+func cloneMethod(m Method) Method {
+	m.Title = maps.Clone(m.Title)
+	m.Can.Types = slices.Clone(m.Can.Types)
+	m.Ways = slices.Clone(m.Ways)
+	for i := range m.Ways {
+		w := &m.Ways[i]
+		w.Title = maps.Clone(w.Title)
+		w.Params = slices.Clone(w.Params)
+		for j := range w.Params {
+			p := &w.Params[j]
+			p.Label, p.Hint = maps.Clone(p.Label), maps.Clone(p.Hint)
+			p.Choices = slices.Clone(p.Choices)
+			for k := range p.Choices {
+				p.Choices[k].Label = maps.Clone(p.Choices[k].Label)
+			}
+		}
+	}
+	return m
+}
+
 // Way is one way to sign in: a kind of credential.
 type Way struct {
 	Name  string `json:"name"`

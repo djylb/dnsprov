@@ -29,6 +29,9 @@ func (w *zoneWriter) Inspect(ctx context.Context, zone string) (*Inspection, err
 	if !isASCII(zone) {
 		return nil, w.client.notASCII(zone)
 	}
+	if err := w.client.rested(); err != nil {
+		return nil, err
+	}
 	in, err := w.inspect(ctx, canonZone(zone))
 	if err != nil {
 		return nil, w.failed(err, "")
@@ -37,9 +40,6 @@ func (w *zoneWriter) Inspect(ctx context.Context, zone string) (*Inspection, err
 }
 
 func (w *zoneWriter) inspect(ctx context.Context, zone string) (*Inspection, error) {
-	if err := w.client.rested(); err != nil {
-		return nil, err
-	}
 	in := &Inspection{Zone: Unknown, Can: w.method.Can}
 	in.Can.Types = slices.Clone(in.Can.Types)
 	in.Can.Read, in.Can.Write = Unknown, Unknown

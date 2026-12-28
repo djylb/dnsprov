@@ -63,7 +63,7 @@ type Executor interface {
 // Record is one value of a record set.
 type Record struct {
 	// Name is relative to the zone, "@" for the zone itself. A name with a
-	// final dot is a full one.
+	// final dot must be the zone itself or a name within it.
 	Name string
 	Type string
 	// Data is the value as in a zone file, but for TXT the text itself,
@@ -102,7 +102,7 @@ type Config struct {
 	HTTP *http.Client
 	// UserAgent is sent with every request; "" is the library's own.
 	UserAgent string
-	// Now is the clock of the signatures; nil is time.Now.
+	// Now supplies the time for signatures, token expiry and rate limits; nil is time.Now.
 	Now func() time.Time
 	// Rand is the source of nonces; nil is crypto/rand.Reader.
 	Rand io.Reader
@@ -123,20 +123,25 @@ func register(m Method) {
 	methods = append(methods, m)
 }
 
-// Methods are the known providers in the order of their English titles.
+// Methods returns independent copies of the providers sorted by English title.
 func Methods() []Method {
-	return slices.SortedFunc(slices.Values(methods), func(a, b Method) int {
+	out := make([]Method, len(methods))
+	for i := range methods {
+		out[i] = cloneMethod(methods[i])
+	}
+	slices.SortFunc(out, func(a, b Method) int {
 		return cmp.Compare(strings.ToLower(a.Title["en"]), strings.ToLower(b.Title["en"]))
 	})
+	return out
 }
 
-// Find is the method called name.
+// Find returns a copy of the method called name.
 func Find(name string) (Method, bool) {
 	i := slices.IndexFunc(methods, func(m Method) bool { return m.Name == name })
 	if i < 0 {
 		return Method{}, false
 	}
-	return methods[i], true
+	return cloneMethod(methods[i]), true
 }
 
 // Open returns the executor of m, a value of Methods or Find, or what Check
