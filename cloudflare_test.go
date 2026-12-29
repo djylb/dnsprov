@@ -65,6 +65,8 @@ func serveCloudflare(z *fakeZone, w http.ResponseWriter, r *http.Request) {
 		}
 		// the same name waits in another account
 		ok([]cloudflareZone{{ID: "other", Name: testZone, Status: "pending"}, {ID: "z1", Name: testZone, Status: "active"}}, 1)
+	case path == "/zones/z1/custom_hostnames":
+		ok([]any{}, 1)
 	case r.Method == http.MethodGet && path == "/zones/z1/dns_records":
 		rows := slices.Clone(z.rows)
 		if n := q.Get("name.exact"); n != "" {
@@ -437,5 +439,105 @@ func TestCloudflareFlattenConflict(t *testing.T) {
 		if _, err := e.SetRecords(t.Context(), testZone, give); kindOf(err) != KindRefused || z.writes != 0 {
 			t.Fatalf("%+v: %v, %d writes", give, err, z.writes)
 		}
+	}
+}
+
+func hostnameHandler(t *testing.T, code *int) http.RoundTripper {
+	t.Helper()
+	return handler(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/client/v4/zones" {
+			writeJSON(w, 200, json.RawMessage(`{"success":true,"result":[{"id":"z","name":"`+testZone+`","plan":{"legacy_id":"free"}}]}`))
+			return
+		}
+		if *code != 0 {
+			cloudflareFail(w, 403, *code, "denied")
+			return
+		}
+		const path = "/client/v4/zones/z/custom_hostnames"
+		const host = `{"id":"id","hostname":"www.example.org","status":"pending","ownership_verification":{"type":"txt","name":"_check.www.example.org","value":"proof"},"ssl":{"status":"pending_validation","expires_on":"2030-01-01T00:00:00Z","validation_records":[{"txt_name":"_acme-challenge.www.example.org","txt_value":"proof2"}]}}`
+		var result json.RawMessage
+		switch r.Method + " " + r.URL.Path {
+		case http.MethodGet + " " + path:
+			result = json.RawMessage("[" + host + "]")
+		case http.MethodPost + " " + path:
+			var body struct {
+				SSL struct {
+					Type   string `json:"type"`
+					Method string `json:"method"`
+				} `json:"ssl"`
+				Origin string `json:"custom_origin_server"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.SSL.Method != "txt" || body.SSL.Type != "dv" || body.Origin != testZone {
+				t.Fatal("create request")
+			}
+			result = json.RawMessage(host)
+		case http.MethodGet + " " + path + "/id", http.MethodDelete + " " + path + "/id":
+			result = json.RawMessage(host)
+		case http.MethodDelete + " " + path + "/fallback_origin", http.MethodGet + " " + path + "/fallback_origin", http.MethodPut + " " + path + "/fallback_origin":
+			result = json.RawMessage(`{"origin":"` + testZone + `"}`)
+		default:
+			t.Fatal("unexpected call")
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "result": result, "result_info": map[string]int{"total_count": 50000, "per_page": 50}})
+	})
+}
+
+func TestHostnameLifecycle(t *testing.T) {
+	var code int
+	h := Hostnames(cloudflareFake.open(t, hostnameHandler(t, &code)))
+	ctx := t.Context()
+	o, err := h.DefaultOrigin(ctx, testZone)
+	if err != nil || o.Target != testZone || h.SetDefaultOrigin(ctx, testZone, o.Name) != nil || h.DeleteDefaultOrigin(ctx, testZone) != nil {
+		t.Fatal(err)
+	}
+	list, err := h.ListHostnames(ctx, testZone, 1)
+	if err != nil || list.Limit != 50000 || list.Total != list.Limit || list.Next != 2 || len(list.Names) != 1 {
+		t.Fatal(err)
+	}
+	created, err := h.CreateHostname(ctx, testZone, list.Names[0].Name, testZone)
+	if err != nil || created.ID != "id" || len(created.Verification) != 2 {
+		t.Fatal(err)
+	}
+	got, err := h.GetHostname(ctx, testZone, created.ID)
+	if err != nil || got.Certificate != "pending_validation" || got.Expires.IsZero() || h.DeleteHostname(ctx, testZone, created.ID) != nil {
+		t.Fatal(err)
+	}
+	for c, problem := range map[int]string{1404: "plan", 1405: "quota", 1414: "custom_origin", 10000: ""} {
+		code = c
+		_, err = h.CreateHostname(ctx, testZone, got.Name, "")
+		e, ok := errors.AsType[*Error](err)
+		if !ok || e.Problem != problem || (problem == "" && (e.Kind != KindPermission || e.Right == "")) || problem != "" && e.Kind != KindRefused {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRecordOwnership(t *testing.T) {
+	e := cloudflareFake.open(t, handler(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Fatal("unexpected write")
+		}
+		if r.URL.Path == "/client/v4/zones" {
+			serveCloudflare(&fakeZone{}, w, r)
+			return
+		}
+		writeJSON(w, 200, json.RawMessage(`{"success":true,"result":[{"name":"a.`+testZone+`","type":"A","locked":true,"meta":{"source":"primary"}},{"name":"b.`+testZone+`","type":"TXT","meta":{"source":"product"}},{"name":"c.`+testZone+`","type":"CNAME","proxied":true,"content":"x.cfargotunnel.com"},{"name":"d.`+testZone+`","type":"TYPE123","content":" Raw  TEXT "}]}`))
+	}))
+	ctx := t.Context()
+	got, err := e.GetRecords(ctx, testZone)
+	if err != nil || len(got) != 4 || !got[0].ReadOnly || got[0].ManagedBy != "" || got[1].ManagedBy != "product" || !got[2].ProxyOnly || !got[3].ReadOnly || got[3].Data != " Raw  TEXT " {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b", "d"} {
+		if _, err = e.DeleteRecords(ctx, testZone, []Record{{Name: name}}); kindOf(err) != KindReadOnly {
+			t.Fatal(err)
+		}
+		if _, err = e.SetRecords(ctx, testZone, []Record{{Name: name, Type: "CNAME", Data: testZone}}); kindOf(err) != KindReadOnly {
+			t.Fatal(err)
+		}
+	}
+	got[2].Proxied = No
+	if _, err = e.SetRecords(ctx, testZone, got[2:3]); kindOf(err) != KindRefused {
+		t.Fatal(err)
 	}
 }

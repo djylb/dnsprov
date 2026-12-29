@@ -159,7 +159,7 @@ func TestSpaceshipOrder(t *testing.T) {
 	e = spaceshipFake.open(t, handler(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, json.RawMessage(`{"total":1,"items":[{"type":"A","name":"@","address":"192.0.2.1","ttl":600,"group":{"type":"product"}}]}`))
 	}))
-	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(got) != 0 {
+	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(got) != 1 || !got[0].ReadOnly || got[0].ManagedBy != "product" {
 		t.Fatal(texts(got), err)
 	}
 }

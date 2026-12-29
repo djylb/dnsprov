@@ -127,7 +127,10 @@ func (p *spaceship) list(ctx context.Context, zone, _ string) ([]entry, error) {
 			rr.Name, rr.Data = r.read()
 			old := *r
 			old.Group = nil
-			out = append(out, entry{rr: rr, raw: old, foreign: r.Group != nil && r.Group.Type != "custom"})
+			if r.Group != nil && r.Group.Type != "custom" {
+				rr.ReadOnly, rr.ManagedBy = true, r.Group.Type
+			}
+			out = append(out, entry{rr: rr, raw: old})
 		}
 		if len(out) >= body.Total || len(body.Items) == 0 {
 			return out, nil

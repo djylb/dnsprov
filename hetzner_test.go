@@ -225,3 +225,19 @@ func TestHetznerLocked(t *testing.T) {
 		}
 	}
 }
+
+func TestHetznerProtection(t *testing.T) {
+	e := hetznerFake.open(t, handler(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Fatal("unexpected write")
+		}
+		writeJSON(w, 200, json.RawMessage(`{"zone":{"ttl":60},"rrsets":[{"name":"a","type":"TXT","protection":{"change":true},"records":[{"value":"proof"}]}]}`))
+	}))
+	rows, err := e.GetName(t.Context(), testZone, "a")
+	if err != nil || len(rows) != 1 || !rows[0].ReadOnly {
+		t.Fatal(rows, err)
+	}
+	if _, err = e.DeleteRecords(t.Context(), testZone, []Record{{Name: "a"}}); kindOf(err) != KindReadOnly {
+		t.Fatal(err)
+	}
+}

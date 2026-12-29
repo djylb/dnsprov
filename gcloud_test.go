@@ -181,15 +181,15 @@ func gcloudWrite(z *fakeZone, w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "pending"})
 }
 
-// Sets with a routing policy are neither shown nor replaced.
+// Records with a provider policy stay visible and read-only.
 func TestGcloudPolicy(t *testing.T) {
 	t.Parallel()
 	e, z := gcloudFake.zone(t)
 	z.add(row{name: "www", typ: "A", value: "192.0.2.1", ttl: 600, line: "geo"})
-	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(got) != 0 {
+	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(got) != 1 || !got[0].ReadOnly || got[0].Data == "" {
 		t.Fatal(got, err)
 	}
-	if _, err := e.SetRecords(t.Context(), testZone, []Record{rr("www", "A", "192.0.2.9", 600)}); kindOf(err) != KindRefused {
+	if _, err := e.SetRecords(t.Context(), testZone, []Record{rr("www", "A", "192.0.2.9", 600)}); kindOf(err) != KindReadOnly {
 		t.Fatal(err)
 	}
 	want(t, z, "www A 192.0.2.1 600 line=geo")

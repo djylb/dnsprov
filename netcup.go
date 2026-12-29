@@ -170,7 +170,8 @@ func (p *netcup) list(ctx context.Context, zone, _ string) ([]entry, error) {
 			if r.Type == "TXT" {
 				rr.Data = unquote(r.Data)
 			}
-			out = append(out, entry{rr: rr, raw: r, foreign: r.Immutable})
+			rr.ReadOnly = r.Immutable
+			out = append(out, entry{rr: rr, raw: r})
 		}
 		return out, nil
 	}

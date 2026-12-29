@@ -16,8 +16,7 @@ type api interface {
 	// zones lists the zones that the credential reaches.
 	zones(ctx context.Context) ([]string, error)
 	// list returns the records of name, or of the whole zone for "". It may
-	// return more than asked for, but no paused records. Records of types
-	// the method does not write are dropped by the caller.
+	// return more than asked for, but no paused records. Unknown types keep their original data.
 	list(ctx context.Context, zone, name string) ([]entry, error)
 	// apply makes the changes. An error may leave some of them made, never
 	// a set with fewer values than both before and after. The exceptions are
@@ -191,9 +190,8 @@ func (w *zoneWriter) failed(err error, a act) error {
 	return e
 }
 
-// list is api.list in canonical form and without what was not asked for
-// or cannot be written: a set that is deleted whole must be one that this
-// method could also have made. split are the sets of which some askers get
+// list is api.list in canonical form and without what was not asked
+// for. Unsupported values remain visible but read-only. split are the sets of which some askers get
 // other records.
 func (w *zoneWriter) list(ctx context.Context, zone, name string) (ours []entry, split map[setKey]bool, err error) {
 	all, err := w.api.list(ctx, zone, name)
@@ -202,7 +200,13 @@ func (w *zoneWriter) list(ctx context.Context, zone, name string) (ours []entry,
 	}
 	split = make(map[setKey]bool)
 	for i := range all {
-		all[i].rr = canonRR(all[i].rr, zone)
+		r := &all[i].rr
+		if !r.ReadOnly && slices.Contains(w.method.Can.Types, strings.ToUpper(r.Type)) {
+			*r = canonRR(*r, zone)
+		} else {
+			r.Name = canonName(r.Name, zone)
+			r.ReadOnly = true
+		}
 		if all[i].foreign {
 			split[setKey{all[i].rr.Name, all[i].rr.Type}] = true
 		}
@@ -213,7 +217,7 @@ func (w *zoneWriter) list(ctx context.Context, zone, name string) (ours []entry,
 			continue
 		}
 		e.altered = e.altered || split[setKey{e.rr.Name, e.rr.Type}]
-		if (name == "" || e.rr.Name == name) && slices.Contains(w.method.Can.Types, e.rr.Type) {
+		if name == "" || e.rr.Name == name {
 			out = append(out, e)
 		}
 	}
@@ -314,6 +318,34 @@ func (w *zoneWriter) addValue(set []Record, rr Record) ([]Record, error) {
 	return set, nil
 }
 
+func (w *zoneWriter) setProxy(proxied map[setKey]Answer, k setKey, ask Answer) error {
+	if ask == "" {
+		return nil
+	}
+	if !w.method.Can.Proxies(k.typ) || ask != Yes && ask != No {
+		return w.client.refuse("proxied %q cannot be set for a %s record", ask, k.typ)
+	}
+	if old := proxied[k]; old != "" && old != ask {
+		return w.client.refuse("the %s records of %q cannot be proxied in part", k.typ, k.name)
+	}
+	proxied[k] = ask
+	return nil
+}
+
+func (w *zoneWriter) checkWritable(k setKey, have []entry) error {
+	// An apex alias can coexist with the zone's other data.
+	apexAlias := k.name == "@" && w.method.Can.ApexAlias
+	for _, e := range have {
+		if !e.rr.ReadOnly {
+			continue
+		}
+		if strings.EqualFold(e.rr.Type, k.typ) || !apexAlias && (e.rr.Type == "CNAME" || k.typ == "CNAME") {
+			return w.readOnly(e.rr)
+		}
+	}
+	return nil
+}
+
 func (w *zoneWriter) write(ctx context.Context, zone string, recs []Record, keep bool) ([]Record, error) {
 	if err := w.plain(zone, recs); err != nil {
 		return nil, err
@@ -334,14 +366,8 @@ func (w *zoneWriter) write(ctx context.Context, zone string, recs []Record, keep
 		if _, known := sets[k]; !known {
 			order = append(order, k)
 		}
-		if rr.Proxied != "" {
-			if !w.method.Can.Proxies(rr.Type) || rr.Proxied != Yes && rr.Proxied != No {
-				return nil, w.client.refuse("proxied %q cannot be set for a %s record", rr.Proxied, rr.Type)
-			}
-			if o := proxied[k]; o != "" && o != rr.Proxied {
-				return nil, w.client.refuse("the %s records of %q cannot be proxied in part", rr.Type, rr.Name)
-			}
-			proxied[k] = rr.Proxied
+		if err := w.setProxy(proxied, k, rr.Proxied); err != nil {
+			return nil, err
 		}
 		set, err := w.addValue(sets[k], rr)
 		if err != nil {
@@ -369,6 +395,9 @@ func (w *zoneWriter) write(ctx context.Context, zone string, recs []Record, keep
 			}
 			have[k.name], hidden[k.name] = list, isHidden(list)
 			maps.Copy(split, others)
+		}
+		if err := w.checkWritable(k, have[k.name]); err != nil {
+			return nil, err
 		}
 		old := ofType(have[k.name], k.typ)
 		c := diff(k, old, sets[k], proxying{ask: proxied[k], can: w.method.Can.Proxies(k.typ), hidden: hidden[k.name]}, keep, split[k])
@@ -402,6 +431,13 @@ func (w *zoneWriter) write(ctx context.Context, zone string, recs []Record, keep
 
 // commit applies changes and returns done, or what stands after a failure.
 func (w *zoneWriter) commit(ctx context.Context, zone string, changes []change, done []entry) ([]Record, error) {
+	for _, c := range changes {
+		for _, e := range c.have {
+			if e.rr.ReadOnly {
+				return nil, w.readOnly(e.rr)
+			}
+		}
+	}
 	err := w.apply(ctx, zone, changes)
 	if err == nil {
 		return w.records(done), nil
@@ -527,12 +563,19 @@ func (w *zoneWriter) checkName(zone, name string) error {
 	return nil
 }
 
+func (w *zoneWriter) readOnly(r Record) error {
+	return w.client.fail(&Error{Kind: KindReadOnly, Message: "read-only " + r.Type + " record at " + r.Name})
+}
+
 // plain checks names and non-text data before any provider calls.
 func (w *zoneWriter) plain(zone string, recs []Record) error {
 	if !isASCII(zone) {
 		return w.client.notASCII(zone)
 	}
 	for _, r := range recs {
+		if r.ReadOnly {
+			return w.readOnly(r)
+		}
 		if err := w.checkName(zone, r.Name); err != nil {
 			return err
 		}
@@ -544,7 +587,7 @@ func (w *zoneWriter) plain(zone string, recs []Record) error {
 }
 
 func matches(ask, have Record) bool {
-	return ask.Name == have.Name && (ask.Type == "" || ask.Type == have.Type) && (ask.Data == "" || ask.Data == have.Data)
+	return ask.Name == have.Name && (ask.Type == "" || strings.EqualFold(ask.Type, have.Type)) && (ask.Data == "" || ask.Data == have.Data)
 }
 
 func ofType(all []entry, typ string) []entry {

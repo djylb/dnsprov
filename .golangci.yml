@@ -56,8 +56,9 @@ linters:
         - error
         - empty
         - stdlib
-        # What Method.Open is for.
+        # Method.Open and Hostnames expose provider capabilities.
         - dnsprov\.Executor$
+        - dnsprov\.CustomHostnames$
     thelper:
       test:
         # A function given to forEach is the test itself, not a helper.

@@ -43,6 +43,7 @@ const (
 )
 
 type alidnsRecord struct {
+	Locked   bool   `json:"Locked,omitempty"`
 	RecordID string `json:"RecordId"`
 	RR       string `json:"RR"`
 	Type     string `json:"Type"`
@@ -161,7 +162,7 @@ func (p *alidns) list(ctx context.Context, zone, name string) ([]entry, error) {
 			if !strings.EqualFold(r.Status, "enable") {
 				continue
 			}
-			rr := Record{Name: r.RR, Type: r.Type, Data: r.Value, TTL: time.Duration(r.TTL) * time.Second}
+			rr := Record{ReadOnly: r.Locked, Name: r.RR, Type: r.Type, Data: r.Value, TTL: time.Duration(r.TTL) * time.Second}
 			if priorityApart(r.Type) {
 				rr.Data = strconv.FormatInt(r.Priority, 10) + " " + r.Value
 			}

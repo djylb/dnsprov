@@ -106,10 +106,10 @@ func TestGodaddySRV(t *testing.T) {
 	e, z := godaddyFake.zone(t)
 	z.add(row{name: "@", typ: "SRV", value: "sip.example.net", ttl: 600}, row{name: "a", typ: "CNAME", value: "@", ttl: 600})
 	got, err := e.GetRecords(t.Context(), testZone)
-	if err != nil || !slices.Equal(texts(got), []string{"a CNAME example.com. 600"}) {
+	if err != nil || len(got) != 2 || !got[0].ReadOnly || got[0].Data != "sip.example.net" || !slices.Equal(texts(got[1:]), []string{"a CNAME example.com. 600"}) {
 		t.Fatal(texts(got), err)
 	}
-	if _, err := e.DeleteRecords(t.Context(), testZone, []Record{rr("@", "", "", 0)}); err != nil {
+	if _, err := e.DeleteRecords(t.Context(), testZone, []Record{rr("@", "", "", 0)}); kindOf(err) != KindReadOnly {
 		t.Fatal(err)
 	}
 	if len(z.rows) != 2 {

@@ -3,6 +3,7 @@ package dnsprov
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -27,6 +28,7 @@ func init() {
 
 func cloudflareCan() Ability {
 	can := full(allTypes, 60, 86400)
+	can.CustomHostname = true
 	can.ApexAlias, can.Proxy, can.Flatten = true, true, true
 	return can
 }
@@ -42,6 +44,10 @@ const (
 )
 
 type cloudflareZone struct {
+	Plan struct {
+		Name   string `json:"name"`
+		Legacy string `json:"legacy_id"`
+	} `json:"plan"`
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Status string `json:"status"`
@@ -52,6 +58,10 @@ type cloudflareSettings struct {
 }
 
 type cloudflareRecord struct {
+	Locked bool `json:"locked,omitempty"`
+	Meta   *struct {
+		Source string `json:"source"`
+	} `json:"meta,omitempty"`
 	Settings *cloudflareSettings `json:"settings,omitempty"`
 	Data     *cloudflareData     `json:"data,omitempty"`
 	Priority *uint16             `json:"priority,omitempty"`
@@ -79,7 +89,9 @@ type cloudflareData struct {
 type cloudflareAnswer struct {
 	Result     json.RawMessage `json:"result"`
 	ResultInfo struct {
+		Total      int `json:"total_count"`
 		TotalPages int `json:"total_pages"`
+		PerPage    int `json:"per_page"`
 	} `json:"result_info"`
 	Errors []struct {
 		Message string `json:"message"`
@@ -93,8 +105,16 @@ type cloudflareAnswer struct {
 
 // call returns the number of pages of a list.
 func (p *cloudflare) call(ctx context.Context, method, path string, in, out any) (pages int, err error) {
+	return p.request(ctx, method, path, in, out, nil)
+}
+
+func (p *cloudflare) request(ctx context.Context, method, path string, in, out any, total *int) (int, error) {
+	if err := p.rested(); err != nil {
+		return 0, err
+	}
 	r := request{method: method, url: cloudflareAPI + path, header: http.Header{"Authorization": {"Bearer " + p.params["api_token"]}}}
 	if in != nil {
+		var err error
 		if r.body, err = p.encode(in); err != nil {
 			return 0, err
 		}
@@ -109,38 +129,60 @@ func (p *cloudflare) call(ctx context.Context, method, path string, in, out any)
 		return 0, err
 	}
 	if a.status >= 300 || !body.Success {
-		var code string
-		var words []string
-		for i, e := range body.Errors {
-			if i == 0 {
-				code = strconv.Itoa(e.Code)
-			}
-			words = append(words, e.Message)
-			for _, c := range e.Chain {
-				words = append(words, c.Message)
-			}
-		}
-		e := p.failed(a, code, strings.Join(words, "; "))
-		switch code {
-		case "6003", "9109": // a malformed, unknown or expired token
-			e.Kind = KindAuth
-		case "7003": // the zone went since it was looked up
-			e.Kind = KindZone
-		}
-		// A plan restriction can also arrive as HTTP 403, including
-		// in the error chain of a batch.
-		if e.Kind == KindPermission {
-			msg := strings.ToLower(e.Message)
-			if strings.Contains(msg, "flatten") && (strings.Contains(msg, "plan") || strings.Contains(msg, "paid")) {
-				e.Kind = KindRefused
-			}
-		}
-		return 0, e
+		return 0, p.apiError(a, &body, method, path)
 	}
-	if err = json.Unmarshal(body.Result, out); err != nil {
+	if total != nil {
+		*total = body.ResultInfo.Total
+	}
+	if err := json.Unmarshal(body.Result, out); err != nil {
 		return 0, p.unexpected(a)
 	}
+	if info := body.ResultInfo; info.TotalPages == 0 && info.PerPage > 0 && info.Total > 0 {
+		return 1 + (info.Total-1)/info.PerPage, nil
+	}
 	return body.ResultInfo.TotalPages, nil
+}
+
+func (p *cloudflare) apiError(a answer, body *cloudflareAnswer, method, path string) error {
+	var code string
+	var words []string
+	for i, e := range body.Errors {
+		if i == 0 {
+			code = strconv.Itoa(e.Code)
+		}
+		words = append(words, e.Message)
+		for _, c := range e.Chain {
+			words = append(words, c.Message)
+		}
+	}
+	e := p.failed(a, code, strings.Join(words, "; "))
+	switch code {
+	case "1404", "1405", "1414":
+		e.Kind = KindRefused
+		e.Problem = map[string]string{"1404": "plan", "1405": "quota", "1414": "custom_origin"}[code]
+	case "6003", "9109": // a malformed, unknown or expired token
+		e.Kind = KindAuth
+	case "7003": // the zone went since it was looked up
+		e.Kind = KindZone
+	}
+	// A plan restriction can also arrive as HTTP 403, including
+	// in the error chain of a batch.
+	if e.Kind == KindPermission {
+		msg := strings.ToLower(e.Message)
+		if strings.Contains(msg, "flatten") && (strings.Contains(msg, "plan") || strings.Contains(msg, "paid")) {
+			e.Kind = KindRefused
+		}
+	}
+	if strings.Contains(path, "/custom_hostnames") && e.Kind == KindPermission {
+		e.Right = "SSL and Certificates Write"
+		if method == http.MethodGet {
+			e.Right = "SSL and Certificates Read"
+		}
+	}
+	if e.Kind == KindRate {
+		p.delay(e.RetryAfter)
+	}
+	return e
 }
 
 func (p *cloudflare) zones(ctx context.Context) ([]string, error) {
@@ -184,21 +226,32 @@ func (p *cloudflare) mayWrite(ctx context.Context, zone string) error {
 // zonePath finds the zone's id. A name can be in several accounts the token
 // reaches; the active one is the one that is served.
 func (p *cloudflare) zonePath(ctx context.Context, zone string) (string, error) {
+	path, _, err := p.zoneBase(ctx, zone)
+	return path + "/dns_records", err
+}
+func (p *cloudflare) zoneBase(ctx context.Context, zone string) (string, int, error) {
+	zone = canonZone(zone)
 	var zones []cloudflareZone
 	if _, err := p.call(ctx, http.MethodGet, "/zones?"+url.Values{"name": {zone}}.Encode(), nil, &zones); err != nil {
 		id, lack := p.givenZone(err, "zone_id", "Zone.Zone Read")
-		return "/zones/" + id + "/dns_records", lack
+		return "/zones/" + id, 0, lack
 	}
-	id := ""
+	var best cloudflareZone
 	for _, z := range zones {
-		if ascii(z.Name) == zone && (id == "" || z.Status == "active") {
-			id = z.ID
+		if ascii(z.Name) == zone && (best.ID == "" || z.Status == "active") {
+			best = z
 		}
 	}
-	if id == "" {
-		return "", p.noZone(zone)
+	if best.ID == "" {
+		return "", 0, p.noZone(zone)
 	}
-	return "/zones/" + url.PathEscape(id) + "/dns_records", nil
+	limit := 0
+	for _, plan := range []string{"free", "pro", "business"} {
+		if best.Plan.Legacy == plan || strings.EqualFold(best.Plan.Name, plan+" Website") || strings.EqualFold(best.Plan.Name, plan) {
+			limit = 50000
+		}
+	}
+	return "/zones/" + url.PathEscape(best.ID), limit, nil
 }
 
 func (p *cloudflare) list(ctx context.Context, zone, name string) ([]entry, error) {
@@ -229,6 +282,14 @@ func (p *cloudflare) list(ctx context.Context, zone, name string) ([]entry, erro
 
 func (r *cloudflareRecord) entry() entry {
 	e := entry{id: r.ID, rr: Record{Name: r.Name + ".", Type: r.Type, Data: r.Content, TTL: time.Duration(r.TTL) * time.Second}}
+	e.rr.ReadOnly = r.Locked
+	if r.Meta != nil && r.Meta.Source != "" && r.Meta.Source != "primary" {
+		e.rr.ManagedBy = r.Meta.Source
+		e.rr.ReadOnly = true
+	}
+	if r.Type == "CNAME" && tunnelTarget(r.Content) {
+		e.rr.ProxyOnly = true
+	}
 	if r.TTL == cloudflareAuto {
 		e.rr.TTL = proxyTTL
 	}
@@ -363,4 +424,125 @@ func (p *cloudflare) apply(ctx context.Context, zone string, changes []change) e
 		}
 	}
 	return nil
+}
+
+func tunnelTarget(target string) bool {
+	name := canonZone(target)
+	return strings.HasSuffix(name, ".cfargotunnel.com") || strings.HasSuffix(name, ".fed-cfargotunnel.com")
+}
+
+func (p *cloudflare) check(rr Record) error {
+	if rr.Type == "CNAME" && tunnelTarget(rr.Data) && rr.Proxied != Yes {
+		return p.refuse("this target requires the proxy")
+	}
+	return nil
+}
+
+type cloudflareHostname struct {
+	ID, Hostname, Status string
+	Ownership            struct{ Name, Type, Value string } `json:"ownership_verification"`
+	SSL                  struct {
+		Status  string
+		Expires time.Time `json:"expires_on"`
+		Records []struct {
+			Name  string `json:"txt_name"`
+			Value string `json:"txt_value"`
+		} `json:"validation_records"`
+	} `json:"ssl"`
+}
+
+func (v *cloudflareHostname) hostname() Hostname {
+	h := Hostname{ID: v.ID, Name: v.Hostname, Status: v.Status, Certificate: v.SSL.Status, Expires: v.SSL.Expires}
+	add := func(name, value string) {
+		if name != "" && value != "" {
+			rr := Record{Name: canonZone(name) + ".", Type: "TXT", Data: value}
+			if !slices.Contains(h.Verification, rr) {
+				h.Verification = append(h.Verification, rr)
+			}
+		}
+	}
+	if strings.EqualFold(v.Ownership.Type, "txt") {
+		add(v.Ownership.Name, v.Ownership.Value)
+	}
+	for _, rec := range v.SSL.Records {
+		add(rec.Name, rec.Value)
+	}
+	return h
+}
+
+func (p *cloudflare) ListHostnames(ctx context.Context, zone string, page int) (HostnamePage, error) {
+	path, limit, err := p.zoneBase(ctx, zone)
+	if err != nil {
+		return HostnamePage{}, err
+	}
+	out := HostnamePage{Limit: limit}
+	var list []cloudflareHostname
+	pages, err := p.request(ctx, http.MethodGet, path+"/custom_hostnames?page="+strconv.Itoa(page), nil, &list, &out.Total)
+	if err != nil {
+		return HostnamePage{}, err
+	}
+	for i := range list {
+		out.Names = append(out.Names, list[i].hostname())
+	}
+	if page < pages {
+		out.Next = page + 1
+	}
+	return out, nil
+}
+
+func (p *cloudflare) hostCall(ctx context.Context, zone, method, suffix string, in, out any) error {
+	path, _, err := p.zoneBase(ctx, zone)
+	if err != nil {
+		return err
+	}
+	_, err = p.call(ctx, method, path+"/custom_hostnames"+suffix, in, out)
+	return err
+}
+
+func (p *cloudflare) CreateHostname(ctx context.Context, zone, name, origin string) (Hostname, error) {
+	in := map[string]any{"hostname": canonZone(name), "ssl": map[string]string{"type": "dv", "method": "txt"}}
+	if origin != "" {
+		in["custom_origin_server"] = canonZone(origin)
+	}
+	var v cloudflareHostname
+	err := p.hostCall(ctx, zone, http.MethodPost, "", in, &v)
+	if err == nil && v.ID == "" {
+		err = p.fail(&Error{Kind: KindUnavailable, Message: "missing hostname ID"})
+	}
+	return v.hostname(), err
+}
+
+func (p *cloudflare) GetHostname(ctx context.Context, zone, id string) (Hostname, error) {
+	var v cloudflareHostname
+	err := p.hostCall(ctx, zone, http.MethodGet, "/"+url.PathEscape(id), nil, &v)
+	return v.hostname(), err
+}
+
+func (p *cloudflare) DeleteHostname(ctx context.Context, zone, id string) error {
+	if id == "" || id == "fallback_origin" || id == "." || id == ".." {
+		return p.refuse("invalid hostname ID")
+	}
+	var v json.RawMessage
+	err := p.hostCall(ctx, zone, http.MethodDelete, "/"+url.PathEscape(id), nil, &v)
+	var e *Error
+	if errors.As(err, &e) && e.Code == "1436" {
+		return nil
+	}
+	return err
+}
+
+func (p *cloudflare) DefaultOrigin(ctx context.Context, zone string) (Origin, error) {
+	var v Origin
+	err := p.hostCall(ctx, zone, http.MethodGet, "/fallback_origin", nil, &v)
+	v.Target = v.Name
+	return v, asked(err)
+}
+func (p *cloudflare) SetDefaultOrigin(ctx context.Context, zone, name string) error {
+	var v Origin
+	return p.hostCall(ctx, zone, http.MethodPut, "/fallback_origin", map[string]string{"origin": canonZone(name)}, &v)
+}
+
+func (p *cloudflare) DeleteDefaultOrigin(ctx context.Context, zone string) error {
+	var result json.RawMessage
+	return p.hostCall(ctx, zone, http.MethodDelete, "/fallback_origin", nil, &result)
 }

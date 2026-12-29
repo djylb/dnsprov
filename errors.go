@@ -21,13 +21,17 @@ const (
 	KindZone Kind = "zone"
 	// KindRefused means that the provider does not accept the change as it is.
 	KindRefused Kind = "refused"
+	// KindReadOnly marks an attempt to change a protected record.
+	KindReadOnly Kind = "read_only"
 	// KindUnavailable means that no usable answer came. The change may have been made.
 	KindUnavailable Kind = "unavailable"
 )
 
 // Error is a failed call. It never contains a secret of the executor.
 type Error struct {
-	err error // the cause below HTTP, for errors.Is
+	// Problem distinguishes plan, quota and custom_origin refusals.
+	Problem string
+	err     error // the cause below HTTP, for errors.Is
 	// Message are the provider's own words, or what is known without them.
 	Message string
 	// Code is the provider's name of the error.

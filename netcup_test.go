@@ -95,12 +95,12 @@ func netcupWrite(z *fakeZone, r *http.Request) string {
 	return z.replace(gone, of(in.Create))
 }
 
-// What nobody can change is not shown, and texts that would come back as
+// Immutable records are read-only, and texts that would come back as
 // others are refused.
 func TestNetcupLimits(t *testing.T) {
 	t.Parallel()
 	e, z := netcupFake.zone(t)
-	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(got) != 0 {
+	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(got) != 2 || !got[0].ReadOnly || !got[1].ReadOnly {
 		t.Fatal(texts(got), err)
 	}
 	if _, err := e.SetRecords(t.Context(), testZone, []Record{rr("t", "TXT", `a \ b`, 600)}); kindOf(err) != KindRefused || z.writes != 0 {

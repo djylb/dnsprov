@@ -166,18 +166,17 @@ func route53Write(z *fakeZone, w http.ResponseWriter, r *http.Request) {
 	writeXMLf(w, http.StatusOK, "<ChangeResourceRecordSetsResponse><ChangeInfo><Status>PENDING</Status></ChangeInfo></ChangeResourceRecordSetsResponse>")
 }
 
-// Alias records and records with a routing policy are neither shown nor
-// replaced.
+// Records with a provider policy stay visible and read-only.
 func TestRoute53Policies(t *testing.T) {
 	t.Parallel()
 	e, z := route53Fake.zone(t)
 	z.add(row{name: "lb", typ: "A", paused: true, ttl: 600}, row{name: "www", typ: "A", value: "192.0.2.1", ttl: 600, line: "blue"}, row{name: "www", typ: "A", value: "192.0.2.2", ttl: 600, line: "green"})
 	before := z.dump()
-	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(got) != 0 {
+	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(got) != 3 || !got[0].ReadOnly || got[0].Data == "" {
 		t.Fatal(got, err)
 	}
 	for _, name := range []string{"lb", "www"} {
-		if _, err := e.SetRecords(t.Context(), testZone, []Record{rr(name, "A", "192.0.2.9", 600)}); kindOf(err) != KindRefused {
+		if _, err := e.SetRecords(t.Context(), testZone, []Record{rr(name, "A", "192.0.2.9", 600)}); kindOf(err) != KindReadOnly {
 			t.Fatal(err)
 		}
 	}

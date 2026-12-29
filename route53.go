@@ -46,14 +46,16 @@ var route53Auth = scoped{alg: "AWS4-HMAC-SHA256", keyPrefix: "AWS4", region: "us
 
 // route53Set has the fields in the order of the API's schema.
 type route53Set struct {
-	Name            string         `xml:"Name"`
-	Type            string         `xml:"Type"`
-	SetIdentifier   string         `xml:"SetIdentifier,omitempty"`
-	TTL             int64          `xml:"TTL"`
-	Records         []route53Value `xml:"ResourceRecords>ResourceRecord"`
-	AliasTarget     *struct{}      `xml:"AliasTarget"`
-	HealthCheckID   string         `xml:"HealthCheckId,omitempty"`
-	TrafficPolicyID string         `xml:"TrafficPolicyInstanceId,omitempty"`
+	Name          string         `xml:"Name"`
+	Type          string         `xml:"Type"`
+	SetIdentifier string         `xml:"SetIdentifier,omitempty"`
+	TTL           int64          `xml:"TTL"`
+	Records       []route53Value `xml:"ResourceRecords>ResourceRecord"`
+	AliasTarget   *struct {
+		Name string `xml:"DNSName"`
+	} `xml:"AliasTarget"`
+	HealthCheckID   string `xml:"HealthCheckId,omitempty"`
+	TrafficPolicyID string `xml:"TrafficPolicyInstanceId,omitempty"`
 }
 
 type route53Value struct {
@@ -221,16 +223,16 @@ func (p *route53) list(ctx context.Context, zone, name string) ([]entry, error) 
 			return nil, err
 		}
 		for _, s := range body.Sets {
-			if s.AliasTarget != nil || s.SetIdentifier != "" || s.TrafficPolicyID != "" {
-				out = append(out, entry{rr: Record{Name: octal(s.Name), Type: s.Type}, foreign: true})
+			if s.AliasTarget != nil {
+				out = append(out, entry{rr: Record{Name: octal(s.Name), Type: s.Type, Data: s.AliasTarget.Name, ReadOnly: true}, altered: true})
 				continue
 			}
 			for _, v := range s.Records {
-				rr := Record{Name: octal(s.Name), Type: s.Type, Data: v.Value, TTL: time.Duration(s.TTL) * time.Second}
+				rr := Record{ReadOnly: s.SetIdentifier != "" || s.TrafficPolicyID != "", Name: octal(s.Name), Type: s.Type, Data: v.Value, TTL: time.Duration(s.TTL) * time.Second}
 				if s.Type == "TXT" {
 					rr.Data = unquoteBase(v.Value, 8)
 				}
-				out = append(out, entry{rr: rr, raw: s})
+				out = append(out, entry{rr: rr, raw: s, altered: rr.ReadOnly})
 			}
 		}
 		if !body.Truncated || name != "" && canonName(octal(body.Name), zone) != name {

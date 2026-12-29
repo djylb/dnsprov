@@ -152,7 +152,7 @@ func TestAzureNextPage(t *testing.T) {
 	}
 }
 
-// Alias record sets are neither shown nor replaced, and their metadata
+// Alias record sets are read-only, and their metadata
 // stays with a set that is written.
 func TestAzureAlias(t *testing.T) {
 	t.Parallel()
@@ -173,7 +173,7 @@ func TestAzureAlias(t *testing.T) {
 		}
 	}))
 	got, err := e.GetRecords(t.Context(), testZone)
-	if err != nil || !slices.Equal(texts(got), []string{"www A 192.0.2.1 60"}) {
+	if err != nil || len(got) != 2 || !got[0].ReadOnly || !slices.Equal(texts(got[1:]), []string{"www A 192.0.2.1 60"}) {
 		t.Fatal(texts(got), err)
 	}
 	if _, err := e.SetRecords(t.Context(), testZone, []Record{rr("www", "A", "192.0.2.2", 60)}); err != nil || put.Props.Metadata["by"] != "me" {

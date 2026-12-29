@@ -69,7 +69,6 @@ type Record struct {
 	// Data is the value as in a zone file, but for TXT the text itself,
 	// without quotes and escapes. Hosts are full names.
 	Data string
-	TTL  time.Duration
 	// Proxied is whether the provider answers with addresses of its own and
 	// passes the traffic on, where Ability.Proxies says that it can. In
 	// returned records it is Yes or No, elsewhere "". One proxied address
@@ -85,6 +84,13 @@ type Record struct {
 	// A proxied CNAME is always flattened. AppendRecords leaves existing
 	// values alone.
 	Flatten Answer
+	// ManagedBy names the product responsible for the record, if known.
+	ManagedBy string
+	TTL       time.Duration
+	// ReadOnly records are listed for inspection and conflict detection only.
+	ReadOnly bool
+	// ProxyOnly records cannot work without the proxy.
+	ProxyOnly bool
 	// AsWritten is set in returned records and ignored in given ones:
 	// everybody who asks gets this value. It is false where the provider
 	// answers with something else on purpose (a proxied record, a flattened

@@ -2,6 +2,7 @@ package dnsprov
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/url"
@@ -174,19 +175,31 @@ func (p *azure) list(ctx context.Context, zone, _ string) ([]entry, error) {
 	to := p.base() + "/" + url.PathEscape(zone) + "/all?" + azureVersion
 	for to != "" {
 		var body struct {
-			Next string      `json:"nextLink"`
-			Sets []*azureSet `json:"value"`
+			Next string            `json:"nextLink"`
+			Sets []json.RawMessage `json:"value"`
 		}
 		err := p.call(ctx, http.MethodGet, to, nil, nil, &body)
 		if err != nil {
 			return nil, zoneMissing(err)
 		}
-		for _, s := range body.Sets {
-			if s.Props.Target != nil && s.Props.Target.ID != "" {
-				continue
+		for _, raw := range body.Sets {
+			s := new(azureSet)
+			if err = json.Unmarshal(raw, s); err != nil {
+				return nil, p.lost(err)
 			}
 			typ := s.Type[strings.LastIndexByte(s.Type, '/')+1:]
-			for _, v := range s.Props.values() {
+			values := s.Props.values()
+			if s.Props.Target != nil && s.Props.Target.ID != "" || len(values) == 0 {
+				var data struct {
+					Props json.RawMessage `json:"properties"`
+				}
+				if err = json.Unmarshal(raw, &data); err != nil {
+					return nil, p.lost(err)
+				}
+				out = append(out, entry{rr: Record{Name: s.Name, Type: typ, Data: string(data.Props), ReadOnly: true, TTL: time.Duration(s.Props.TTL) * time.Second}})
+				continue
+			}
+			for _, v := range values {
 				out = append(out, entry{raw: s, rr: Record{Name: s.Name, Type: typ, Data: v, TTL: time.Duration(s.Props.TTL) * time.Second}})
 			}
 		}

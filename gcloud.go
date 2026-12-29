@@ -221,6 +221,7 @@ func (p *gcloud) list(ctx context.Context, zone, name string) ([]entry, error) {
 		}
 		for _, s := range body.Sets {
 			if s.Policy != nil {
+				out = append(out, entry{rr: Record{Name: s.Name, Type: s.Type, TTL: time.Duration(s.TTL) * time.Second, Data: string(s.Policy), ReadOnly: true}, altered: true})
 				continue
 			}
 			for _, v := range s.Data {

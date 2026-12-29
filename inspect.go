@@ -74,6 +74,13 @@ func (w *zoneWriter) inspect(ctx context.Context, zone string) (*Inspection, err
 	if in.Can.Write, err = w.answer(in, w.api.mayWrite(ctx, zone), actWrite); err != nil {
 		return nil, err
 	}
+	if h := Hostnames(w); h != nil && in.Zone == Yes {
+		page, err := h.ListHostnames(ctx, zone, 1)
+		in.Can.CustomHostname = err == nil
+		if err == nil {
+			in.Can.HostnameLimit, in.Can.HostnameCount = page.Limit, page.Total
+		}
+	}
 	if p, ok := w.api.(planTTL); ok && in.Zone == Yes {
 		least, err := p.minTTL(ctx, zone)
 		if err != nil && kindOf(err) != KindPermission {
@@ -102,7 +109,7 @@ func (w *zoneWriter) answer(in *Inspection, err error, a act) (Answer, error) {
 			}
 		}
 		return No, nil
-	case KindAuth, KindRate, KindUnavailable:
+	case KindAuth, KindRate, KindUnavailable, KindReadOnly:
 	}
 	return Unknown, err
 }

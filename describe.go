@@ -131,6 +131,11 @@ type Ability struct {
 	// Proxy: the provider can answer with addresses of its own that pass the
 	// traffic on, see Record.Proxied.
 	Proxy bool `json:"proxy"`
+	// CustomHostname allows external hostnames on a proxied zone.
+	CustomHostname bool `json:"custom_hostname"`
+	// HostnameLimit and HostnameCount are observed by Inspect when available.
+	HostnameLimit int `json:"hostname_limit,omitempty"`
+	HostnameCount int `json:"hostname_count,omitempty"`
 }
 
 // Proxies tells whether Record.Proxied can be set for a type.

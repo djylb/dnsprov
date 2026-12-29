@@ -139,6 +139,7 @@ func TestTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		got = slices.DeleteFunc(got, func(r Record) bool { return r.ReadOnly })
 		slices.Sort(wantRecs)
 		if !slices.Equal(texts(got), wantRecs) {
 			t.Fatalf("got\n%s\nwant\n%s", strings.Join(texts(got), "\n"), strings.Join(wantRecs, "\n"))
@@ -196,7 +197,7 @@ func testPaging(t *testing.T, f *fake, n, most int) {
 	for i := range n {
 		z.add(row{name: at(i), typ: "TXT", value: f.txt(strconv.Itoa(i)), ttl: 600})
 	}
-	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(got) != n {
+	if got, err := e.GetRecords(t.Context(), testZone); err != nil || len(slices.DeleteFunc(got, func(r Record) bool { return r.ReadOnly })) != n {
 		t.Fatal(len(got), err)
 	}
 	if _, err := e.DeleteRecords(t.Context(), testZone, []Record{rr(at(n-1), "TXT", strconv.Itoa(n-1), 0)}); err != nil {

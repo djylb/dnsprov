@@ -30,6 +30,9 @@ const (
 )
 
 type hetznerSet struct {
+	Protection struct {
+		Change bool `json:"change"`
+	} `json:"protection,omitzero"`
 	TTL     *int64         `json:"ttl"`
 	Name    string         `json:"name"`
 	Type    string         `json:"type"`
@@ -160,7 +163,7 @@ func (p *hetzner) list(ctx context.Context, zone, name string) ([]entry, error) 
 				ttl = *s.TTL
 			}
 			for _, v := range s.Records {
-				rr := Record{Name: s.Name, Type: s.Type, Data: v.Value, TTL: time.Duration(ttl) * time.Second}
+				rr := Record{ReadOnly: s.Protection.Change, Name: s.Name, Type: s.Type, Data: v.Value, TTL: time.Duration(ttl) * time.Second}
 				switch s.Type {
 				case "TXT":
 					rr.Data = unquote(v.Value)
