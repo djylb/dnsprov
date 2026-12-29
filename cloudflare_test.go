@@ -454,7 +454,7 @@ func hostnameHandler(t *testing.T, code *int) http.RoundTripper {
 			return
 		}
 		const path = "/client/v4/zones/z/custom_hostnames"
-		const host = `{"id":"id","hostname":"www.example.org","status":"pending","ownership_verification":{"type":"txt","name":"_check.www.example.org","value":"proof"},"ssl":{"status":"pending_validation","expires_on":"2030-01-01T00:00:00Z","validation_records":[{"txt_name":"_acme-challenge.www.example.org","txt_value":"proof2"}]}}`
+		const host = `{"id":"id","hostname":"www.example.org","status":"pending","ownership_verification":{"type":"txt","name":"_check.www.example.org","value":"proof"},"ssl":{"status":"pending_validation","certificates":[{"expires_on":"2030-01-02T00:00:00Z"},{"expires_on":"2030-01-01T00:00:00Z"}],"validation_records":[{"txt_name":"_acme-challenge.www.example.org","txt_value":"proof2"}]}}`
 		var result json.RawMessage
 		switch r.Method + " " + r.URL.Path {
 		case http.MethodGet + " " + path:
@@ -499,7 +499,7 @@ func TestHostnameLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := h.GetHostname(ctx, testZone, created.ID)
-	if err != nil || got.Certificate != "pending_validation" || got.Expires.IsZero() || h.DeleteHostname(ctx, testZone, created.ID) != nil {
+	if err != nil || got.Certificate != "pending_validation" || !got.Expires.Equal(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)) || h.DeleteHostname(ctx, testZone, created.ID) != nil {
 		t.Fatal(err)
 	}
 	for c, problem := range map[int]string{1404: "plan", 1405: "quota", 1414: "custom_origin", 10000: ""} {

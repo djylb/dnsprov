@@ -444,6 +444,10 @@ type cloudflareHostname struct {
 	SSL                  struct {
 		Status  string
 		Expires time.Time `json:"expires_on"`
+		// Issued certificates carry their own dates, one for each key type.
+		Certificates []struct {
+			Expires time.Time `json:"expires_on"`
+		} `json:"certificates"`
 		Records []struct {
 			Name  string `json:"txt_name"`
 			Value string `json:"txt_value"`
@@ -453,6 +457,11 @@ type cloudflareHostname struct {
 
 func (v *cloudflareHostname) hostname() Hostname {
 	h := Hostname{ID: v.ID, Name: v.Hostname, Status: v.Status, Certificate: v.SSL.Status, Expires: v.SSL.Expires}
+	for _, c := range v.SSL.Certificates {
+		if !c.Expires.IsZero() && (h.Expires.IsZero() || c.Expires.Before(h.Expires)) {
+			h.Expires = c.Expires
+		}
+	}
 	add := func(name, value string) {
 		if name != "" && value != "" {
 			rr := Record{Name: canonZone(name) + ".", Type: "TXT", Data: value}
